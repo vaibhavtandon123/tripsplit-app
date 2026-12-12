@@ -81,6 +81,7 @@ function db_(){
     props.setProperty('SS_ID',ss.getId());
   }
   if(!_ensured){ _ensured=true; _ss=ss; if(props.getProperty('SCHEMA_V')!=='13'){ ensureSheets_(ss); props.setProperty('SCHEMA_V','13'); }
+    if(props.getProperty('FORMULA_CLEAN')!=='1'){ try{ cleanFormulas_(ss); props.setProperty('FORMULA_CLEAN','1'); }catch(e){} }
     var lp=Number(props.getProperty('PURGE_AT')||0);   // check scheduled account deletions at most once an hour
     if(Date.now()-lp>3600000){ props.setProperty('PURGE_AT',String(Date.now())); try{ purgeDueDeletions_(); }catch(e){} } }
   _ss=ss;
@@ -161,11 +162,23 @@ function readAll_(name){
   _rc[name]=rows;
   return rows.map(function(o){ var c={}; for(var k in o) c[k]=o[k]; return c; });
 }
+// Text that starts with = + - or @ is saved as plain text, so the sheet never runs it as a formula.
+function safeCell_(v){ return (typeof v==='string' && /^[=+\-@]/.test(v)) ? "'"+v : v; }
+function safeRow_(row){ return row.map(safeCell_); }
+// One-time clean-up: any formula a user may have typed into the sheets is turned back into plain text.
+function cleanFormulas_(ss){
+  ss.getSheets().forEach(function(sh){
+    var r=sh.getLastRow(), c=sh.getLastColumn(); if(r<2||c<1) return;
+    var rng=sh.getRange(2,1,r-1,c), f=rng.getFormulas(), v=rng.getValues(), hit=false;
+    for(var i=0;i<f.length;i++) for(var j=0;j<f[i].length;j++) if(f[i][j]){ v[i][j]="'"+f[i][j]; hit=true; }
+    if(hit) rng.setValues(v);
+  });
+}
 function appendRow_(name,obj){
   var sh=sheet_(name), idx=headerIdx_(sh), width=sh.getLastColumn(), row=[];
   for(var i=0;i<width;i++) row.push('');
   SCHEMA[name].forEach(function(c){ if(idx[c]!=null && obj[c]!==undefined) row[idx[c]]=obj[c]; });
-  sh.appendRow(row); delete _rc[name];
+  sh.appendRow(safeRow_(row)); delete _rc[name];
 }
 // Writes ONLY the matching row (not the whole sheet), so parallel saves can't undo each other.
 function updateWhere_(name,keyCol,keyVal,patch){
@@ -176,7 +189,7 @@ function updateWhere_(name,keyCol,keyVal,patch){
     if(String(keys[r][0])===String(keyVal)){
       var width=sh.getLastColumn(), rr=sh.getRange(r+2,1,1,width), row=rr.getValues()[0];
       Object.keys(patch).forEach(function(c){ if(idx[c]!=null) row[idx[c]]=patch[c]; });
-      rr.setValues([row]); delete _rc[name];
+      rr.setValues([safeRow_(row)]); delete _rc[name];
       return true;
     }
   }
@@ -856,7 +869,7 @@ function migrateTripCats_(tripId){
         vals[r][ci]='Entry tickets'; changed=true;
       }
     }
-    if(changed) rng.setValues(vals);
+    if(changed) rng.setValues(vals.map(safeRow_));
   }
   var trip=getTrip_(tripId), cats=[]; try{cats=JSON.parse(trip.cats||'[]');}catch(x){cats=[];}
   var ncats=[],seen={},mutated=false;
